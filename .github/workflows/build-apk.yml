@@ -1,0 +1,390 @@
+name: Build Flutter APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_url:
+        description: "URL ZIP project Flutter"
+        required: true
+      tag:
+        description: "Tag unik untuk bot"
+        required: true
+      build_type:
+        description: "release atau debug"
+        required: false
+        default: "release"
+
+run-name: ${{ inputs.tag }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      # ============================================
+      # STEP 1: DOWNLOAD ZIP
+      # ============================================
+      - name: Download project ZIP
+        run: |
+          echo "╔════════════════════════════════════════╗"
+          echo "║   📥 DOWNLOAD PROJECT ZIP              ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          echo "📌 URL: ${{ inputs.zip_url }}"
+          echo "⏳ Mendownload..."
+          
+          curl -fL --retry 5 --retry-delay 10 --max-time 600 \
+            "${{ inputs.zip_url }}" -o project.zip
+          
+          if [ -f "project.zip" ]; then
+            SIZE=$(du -sh project.zip | cut -f1)
+            echo "✅ Download selesai! Ukuran: $SIZE"
+          else
+            echo "::error::Gagal mendownload file!"
+            exit 1
+          fi
+          
+          sleep 2
+
+      # ============================================
+      # STEP 2: VALIDASI ZIP
+      # ============================================
+      - name: Validasi file ZIP
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   🔍 VALIDASI FILE ZIP                ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          
+          if ! file project.zip | grep -q "Zip archive"; then
+            echo "::error::File bukan ZIP yang valid!"
+            exit 1
+          fi
+          
+          echo "✅ File ZIP valid."
+          sleep 2
+
+      # ============================================
+      # STEP 3: EKSTRAK ZIP
+      # ============================================
+      - name: Ekstrak project
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   📂 EKSTRAK PROJECT                  ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          
+          mkdir -p project
+          unzip -q project.zip -d project
+          
+          echo "✅ Ekstrak selesai."
+          echo ""
+          echo "📁 Struktur folder:"
+          find project -maxdepth 4 -type d | head -20
+          
+          sleep 3
+
+      # ============================================
+      # STEP 4: CARI PUBSPEC.YAML
+      # ============================================
+      - name: Cari pubspec.yaml
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   📄 MENCARI PUBSPEC.YAML             ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          
+          PUBSPEC=$(find project -maxdepth 10 -iname "pubspec.yaml" | head -n 1)
+          
+          if [ -z "$PUBSPEC" ]; then
+            echo "::error::pubspec.yaml tidak ditemukan!"
+            echo ""
+            echo "📁 Isi ZIP:"
+            find project -maxdepth 5
+            exit 1
+          fi
+          
+          PROJECT_DIR=$(dirname "$PUBSPEC")
+          echo "✅ pubspec.yaml ditemukan di: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+          
+          echo ""
+          echo "📄 Isi pubspec.yaml:"
+          cat "$PUBSPEC"
+          echo ""
+          
+          sleep 2
+
+      # ============================================
+      # STEP 5: VALIDASI STRUKTUR PROJECT
+      # ============================================
+      - name: Validasi struktur project
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   🔍 VALIDASI STRUKTUR PROJECT        ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          
+          # Cek folder android
+          if [ ! -d "$PROJECT_DIR/android" ]; then
+            echo "::error::Folder android/ tidak ditemukan!"
+            echo ""
+            echo "📁 Folder yang ada:"
+            find "$PROJECT_DIR" -maxdepth 2 -type d
+            exit 1
+          fi
+          echo "✅ Folder android/ ditemukan."
+          
+          # Cek folder lib
+          if [ ! -d "$PROJECT_DIR/lib" ]; then
+            echo "⚠️ Peringatan: folder lib/ tidak ditemukan"
+          else
+            echo "✅ Folder lib/ ditemukan."
+          fi
+          
+          # Cek file main.dart
+          if [ ! -f "$PROJECT_DIR/lib/main.dart" ]; then
+            echo "⚠️ Peringatan: lib/main.dart tidak ditemukan"
+          else
+            echo "✅ lib/main.dart ditemukan."
+          fi
+          
+          # Set permission
+          chmod -R u+rw "$PROJECT_DIR"
+          
+          # Fix gradlew
+          if [ -f "$PROJECT_DIR/android/gradlew" ]; then
+            chmod +x "$PROJECT_DIR/android/gradlew"
+            echo "✅ gradlew sudah executable."
+          else
+            echo "⚠️ gradlew tidak ditemukan."
+          fi
+          
+          sleep 2
+
+      # ============================================
+      # STEP 6: SETUP JAVA
+      # ============================================
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      # ============================================
+      # STEP 7: SETUP FLUTTER
+      # ============================================
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.29.0"
+          channel: "stable"
+          cache: true
+
+      - name: Cek versi Flutter & Dart
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   📌 CEK VERSI                        ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          flutter --version
+          echo ""
+          dart --version
+          sleep 2
+
+      # ============================================
+      # STEP 8: FLUTTER PUB GET
+      # ============================================
+      - name: Flutter pub get
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   📦 FLUTTER PUB GET                  ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          
+          MAX_RETRY=5
+          for i in $(seq 1 $MAX_RETRY); do
+            echo "🔄 Percobaan ke-$i dari $MAX_RETRY..."
+            
+            if flutter pub get; then
+              echo "✅ pub get berhasil!"
+              break
+            fi
+            
+            if [ $i -eq $MAX_RETRY ]; then
+              echo "::error::pub get gagal setelah $MAX_RETRY percobaan!"
+              echo ""
+              echo "📋 Penyebab umum:"
+              echo "1. Versi package tidak kompatibel"
+              echo "2. Nama package typo di pubspec.yaml"
+              echo "3. Koneksi internet bermasalah"
+              exit 1
+            fi
+            
+            echo "⚠️ Gagal, tunggu 15 detik..."
+            sleep 15
+          done
+          
+          echo ""
+          echo "📦 Dependency terinstall:"
+          flutter pub deps | head -40
+          sleep 2
+
+      # ============================================
+      # STEP 9: GENERATE LOCAL.PROPERTIES
+      # ============================================
+      - name: Generate local.properties
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   🔧 GENERATE LOCAL.PROPERTIES        ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          
+          FLUTTER_ROOT=$(dirname $(dirname $(which flutter)))
+          
+          cat > android/local.properties << EOF
+          flutter.sdk=$FLUTTER_ROOT
+          sdk.dir=$ANDROID_HOME
+          EOF
+          
+          echo "✅ local.properties selesai."
+          echo ""
+          cat android/local.properties
+          sleep 2
+
+      # ============================================
+      # STEP 10: FIX BUILD.GRADLE
+      # ============================================
+      - name: Fix build.gradle
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   🔧 FIX BUILD.GRADLE                 ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          
+          if [ -f "android/build.gradle" ]; then
+            # Tambah kotlin_version
+            if ! grep -q "kotlin_version" android/build.gradle; then
+              echo "📝 Menambahkan kotlin_version..."
+              sed -i 's/buildscript {/buildscript {\n    ext.kotlin_version = "1.9.22"/' android/build.gradle
+            fi
+            
+            # Cek minSdk
+            if grep -q "minSdkVersion" android/app/build.gradle 2>/dev/null; then
+              echo "✅ minSdkVersion ditemukan."
+            else
+              echo "⚠️ minSdkVersion tidak ditemukan, tambahkan manual jika perlu."
+            fi
+            
+            echo "✅ build.gradle siap."
+          else
+            echo "⚠️ android/build.gradle tidak ditemukan!"
+          fi
+          
+          sleep 2
+
+      # ============================================
+      # STEP 11: BUILD APK
+      # ============================================
+      - name: Build APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   🚀 BUILD APK                        ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          echo "📋 Build type: ${{ inputs.build_type }}"
+          echo "⏳ Proses build memakan waktu 5-10 menit..."
+          echo ""
+          
+          flutter build apk --${{ inputs.build_type }}
+          
+          if [ $? -eq 0 ]; then
+            echo ""
+            echo "✅ Build selesai!"
+          else
+            echo "::error::Build gagal!"
+            exit 1
+          fi
+          
+          sleep 3
+
+      # ============================================
+      # STEP 12: VERIFIKASI APK
+      # ============================================
+      - name: Verifikasi APK
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   🔍 VERIFIKASI APK                   ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          
+          APK_DIR="$PROJECT_DIR/build/app/outputs/flutter-apk/"
+          
+          echo "📁 Mencari APK di: $APK_DIR"
+          echo ""
+          
+          # Cek semua file di folder
+          find "$APK_DIR" -type f 2>/dev/null | while read -r file; do
+            echo "  📄 $(basename "$file") ($(du -sh "$file" | cut -f1))"
+          done
+          
+          APK_PATH=$(find "$APK_DIR" -name "*.apk" | head -n 1)
+          
+          if [ -z "$APK_PATH" ]; then
+            echo ""
+            echo "::error::APK tidak ditemukan!"
+            echo ""
+            echo "📁 Isi folder build:"
+            find "$PROJECT_DIR/build" -maxdepth 5 2>/dev/null || echo "Folder build tidak ada"
+            exit 1
+          fi
+          
+          echo ""
+          echo "✅ APK ditemukan!"
+          echo "📂 Path: $APK_PATH"
+          echo "📦 Ukuran: $(du -sh "$APK_PATH" | cut -f1)"
+          echo "📝 Nama: $(basename "$APK_PATH")"
+          
+          sleep 2
+
+      # ============================================
+      # STEP 13: UPLOAD APK
+      # ============================================
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ inputs.build_type }}-${{ inputs.tag }}
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/*.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      # ============================================
+      # STEP 14: NOTIFIKASI SELESAI
+      # ============================================
+      - name: Selesai
+        run: |
+          echo ""
+          echo "╔════════════════════════════════════════╗"
+          echo "║   ✅ BUILD SELESAI!                   ║"
+          echo "╚════════════════════════════════════════╝"
+          echo ""
+          echo "📦 APK tersedia di Artifacts"
+          echo "🏷️  Tag: ${{ inputs.tag }}"
+          echo "📋 Type: ${{ inputs.build_type }}"
+          echo ""
+          echo "Terima kasih telah menggunakan BUILDAPKFREE! 🎉"
